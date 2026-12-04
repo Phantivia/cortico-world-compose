@@ -3,6 +3,8 @@
 export interface Instrument {
   name: string;
   program: number;
+  /** Bank select MSB (CC0) for a preset outside bank 0; absent means 0. */
+  bank?: number;
   lo: number;
   hi: number;
 }
@@ -403,8 +405,16 @@ for (const row of TABLE) {
 /** A name from the table, or `gm 105`: any General MIDI program by its number 0–127 (no range is known for those). */
 export function findInstrument(name: string): Instrument | null {
   const key = plainName(name);
-  const numbered = /^(?:gm|program)\s*#?(\d{1,3})$/.exec(key);
-  if (numbered && Number(numbered[1]) <= 127) return { name: `gm ${Number(numbered[1])}`, program: Number(numbered[1]), lo: 0, hi: 127 };
+  const numbered = /^(?:gm|program)\s*#?(\d{1,3})(?:\s+bank\s*#?(\d{1,3}))?$/.exec(key);
+  if (numbered) {
+    const program = Number(numbered[1]);
+    const bank = numbered[2] === undefined ? 0 : Number(numbered[2]);
+    if (program <= 127 && bank <= 127) {
+      return bank === 0
+        ? { name: `gm ${program}`, program, lo: 0, hi: 127 }
+        : { name: `gm ${program} bank ${bank}`, program, bank, lo: 0, hi: 127 };
+    }
+  }
   return BY_NAME.get(key) ?? null;
 }
 

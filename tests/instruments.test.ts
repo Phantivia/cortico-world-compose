@@ -43,6 +43,9 @@ describe('instrument catalog', () => {
     expect(findInstrument('overdrive guitar')?.program).toBe(29);
     expect(findInstrument('gm 105')?.program).toBe(105);
     expect(findInstrument('program #127')?.program).toBe(127);
+    expect(findInstrument('gm 0 bank 8')).toMatchObject({ program: 0, bank: 8, name: 'gm 0 bank 8' });
+    expect(findInstrument('gm 0 bank 0')).toMatchObject({ program: 0, name: 'gm 0' });
+    expect(findInstrument('gm 0 bank 128')).toBeNull();
     expect(findInstrument('gm 128')).toBeNull();
   });
 

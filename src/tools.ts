@@ -69,6 +69,10 @@ const SHEET_TOOL: Decl = {
         additionalProperties: { type: 'string' },
         description: 'Named lines to reuse. In any line, a bar written "@name" stands for the motif; "@name+1" or "@name-2" moves it by that many scale steps of the key.',
       },
+      drumKit: {
+        type: 'integer', minimum: 0, maximum: 127,
+        description: 'General MIDI program of the drum kit on channel 9. Call compose_instruments with source "bank" for the rows; without it the bank\'s first kit plays.',
+      },
       form: { type: 'array', items: { type: 'string' }, description: 'Section names in playing order; a name may come more than once. Without it the sections play once each, in the order written.' },
       sections: {
         type: 'array',
@@ -114,7 +118,7 @@ const REVISE_TOOL: Decl = {
   description:
     'Change parts of a song already written (rendered, or kept as a draft after a failed render) and render it. Give only what changes: a section with the name of an existing one replaces it, ' +
     'a section with a new name is added (at the end of the playing order unless form is given), a motif replaces the one of the same name, ' +
-    'and tempo, key, lead and form replace the old values. Everything else stays as it was. The receipt is that of a full render.',
+    'and tempo, key, lead, form and drumKit replace the old values. Everything else stays as it was. The receipt is that of a full render.',
   tags: ['write'],
   parameters: {
     type: 'object',
@@ -126,6 +130,7 @@ const REVISE_TOOL: Decl = {
       lead: SHEET_PROPERTIES.lead,
       motifs: SHEET_PROPERTIES.motifs,
       form: SHEET_PROPERTIES.form,
+      drumKit: SHEET_PROPERTIES.drumKit,
       sections: { ...SHEET_PROPERTIES.sections, description: 'Sections to replace or add, written in full.' },
     },
     required: ['title'],
@@ -216,6 +221,10 @@ const NOTES_TOOL: Decl = {
       title: { type: 'string', description: 'Song title; also the file name.' },
       tempo: { type: 'number', description: 'Beats per minute, 30–300.' },
       meter: { type: 'string', enum: ['4/4', '3/4'], description: 'Default 4/4.' },
+      drumKit: {
+        type: 'integer', minimum: 0, maximum: 127,
+        description: 'General MIDI program of the drum kit on channel 9. Call compose_instruments with source "bank" for the rows; without it the bank\'s first kit plays.',
+      },
       tracks: {
         type: 'object',
         additionalProperties: { type: 'string' },
@@ -276,15 +285,18 @@ const INSTRUMENTS_TOOL: Decl = {
   description:
     'List instruments by General MIDI program, MIDI range and aliases. No arguments: category counts. ' +
     'Filter by category, a name/alias fragment, or program 0–127. Drums are one kit, not a program. ' +
+    'source "bank": the installed SoundFont\'s own presets, each with the exact field to write; with no filter it gives preset counts per bank. ' +
     'Call before using an unfamiliar name.',
   tags: ['read'],
   parameters: {
     type: 'object',
     additionalProperties: false,
     properties: {
+      source: { type: 'string', enum: ['gm', 'bank'], description: 'gm: the General MIDI names. bank: what the installed SoundFont actually holds.' },
       category: { type: 'string', description: 'General MIDI family, or drums.' },
       query: { type: 'string', description: 'Part of a name or alias.' },
       program: { type: 'integer', minimum: 0, maximum: 127, description: 'General MIDI program 0–127.' },
+      bank: { type: 'integer', minimum: 0, maximum: 127, description: 'Bank select MSB; only with source "bank".' },
     },
   },
 };

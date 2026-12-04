@@ -45,6 +45,8 @@ export interface Song {
   parts: Part[];
   bars: number;
   beats: number;
+  /** General MIDI program of the drum kit on channel 9; absent means the bank's first kit. */
+  drumKit?: number;
   /** Things read leniently that the writer may not have meant. */
   notes: string[];
   /** How many times the sheet used each optional notation: band changes, dynamic marks, stacked pitches, groups, … */
@@ -401,8 +403,15 @@ export function readSong(args: Raw): Song {
     beat += barCount * meter.beats;
   }
   if (bar > 400) problems.push(`the song has ${bar} bars; the limit is 400`);
+  const rawKit = args.drumKit;
+  const drumKit = typeof rawKit === 'number' && Number.isInteger(rawKit)
+    ? rawKit
+    : typeof rawKit === 'string' && /^\d{1,3}$/.test(rawKit.trim()) ? Number(rawKit.trim()) : undefined;
+  if (rawKit !== undefined && rawKit !== null && rawKit !== '' && (drumKit === undefined || drumKit < 0 || drumKit > 127)) {
+    problems.push(`drumKit ${String(rawKit)} must be a drum kit program 0–127; call compose_instruments with source "bank" for the rows`);
+  }
   if (problems.length > 0) throw new SheetError(problems);
-  return { title, tempo, key, sections, parts: [...parts.values()], bars: bar, beats: beat, notes, uses };
+  return { title, tempo, key, sections, parts: [...parts.values()], bars: bar, beats: beat, drumKit, notes, uses };
 }
 
 /** The section, bar (0-based, in the song) and position within that bar of a beat counted from the song's start. */

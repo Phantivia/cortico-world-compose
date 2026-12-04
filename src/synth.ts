@@ -38,6 +38,7 @@ export async function render(arrangement: Arrangement, bank: BasicSoundBank, sig
   const synth = new SpessaSynthProcessor(SAMPLE_RATE);
   await synth.ready;
   synth.soundBankManager.addSoundBank(bank, 'main');
+  if (arrangement.drumKit !== undefined) synth.programChange(9, arrangement.drumKit);
   const total = Math.ceil(arrangement.seconds * SAMPLE_RATE);
   const left = new Float32Array(total), right = new Float32Array(total);
 
@@ -50,6 +51,7 @@ export async function render(arrangement: Arrangement, bank: BasicSoundBank, sig
       if (nextChannel % 16 === 9) nextChannel++;
       channel = nextChannel++;
       while (synth.midiChannels.length <= channel) synth.createMIDIChannel();
+      if (track.instrument!.bank) synth.controllerChange(channel, 0, track.instrument!.bank);
       synth.programChange(channel, track.instrument!.program);
       synth.controllerChange(channel, 10, track.role === 'lead' || track.role === 'bass' ? 64 : PANS[++melodic % PANS.length]);
     }

@@ -4,11 +4,12 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import { readAbc } from './abc.ts';
 import { arrange } from './arrange.ts';
+import { bankPresets, bankSummary } from './bank.ts';
 import { composeConfigGroup, COMPOSE_DEFAULTS, type ComposeConfigSection } from './config.ts';
 import { describeFacts, measure } from './facts.ts';
 import { catalogEntries, INSTRUMENT_CATEGORIES, parseCategory } from './instruments.ts';
@@ -23,6 +24,12 @@ import { songView } from './view.ts';
 const ENV_PROMPT_FILE = fileURLToPath(new URL('./ENV_PROMPT.md', import.meta.url));
 const ASSETS_DIR = fileURLToPath(new URL('../assets/', import.meta.url));
 
+/**
+ * Longest song rendered. At 44.1 kHz stereo, Float32 takes about 21 MB per minute and the 16-bit
+ * WAV another 11 MB; the panel then sends a base64 copy. Past 15 minutes those peaks get unsafe.
+ */
+const MAX_SONG_SECONDS = 15 * 60;
+
 type Stored = Record<string, unknown>;
 
 /** The tools of the default toolset, for the package's self-description. */
@@ -35,7 +42,7 @@ export const COMPOSE_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = TOOLS
 export function readStored(stored: Stored): Song {
   if (typeof stored.abc === 'string') return readAbc(stored.abc);
   if (stored.tracks !== undefined && stored.sections === undefined) {
-    return readSong({ title: stored.title, tempo: stored.tempo, meter: stored.meter, sections: [{ name: 'song', groove: 'none', parts: stored.tracks }] });
+    return readSong({ title: stored.title, tempo: stored.tempo, meter: stored.meter, drumKit: stored.drumKit, sections: [{ name: 'song', groove: 'none', parts: stored.tracks }] });
   }
   return readSong(stored);
 }
@@ -57,6 +64,8 @@ export class ComposeWorld implements World {
   private readonly toolset: ComposeConfigSection['toolset'];
   private readonly player = new Player();
   private host: WorldHost | null = null;
+  /** Set while a song renders; `stop()` aborts it so shutdown does not wait for a long render. */
+  private rendering: AbortController | null = null;
 
   constructor(private readonly opts: ComposeWorldOptions) {
     this.toolset = TOOLSETS[opts.cfg.toolset] ? opts.cfg.toolset : COMPOSE_DEFAULTS.toolset;
@@ -110,6 +119,7 @@ export class ComposeWorld implements World {
   }
 
   async stop(): Promise<void> {
+    this.rendering?.abort();
     await this.player.dispose();
   }
 
@@ -281,12 +291,26 @@ export class ComposeWorld implements World {
       }
       return { failed: true, text: `[not rendered] ${problems.length} problem${problems.length === 1 ? '' : 's'}:\n- ${problems.join('\n- ')}${kept}` };
     }
+    const arrangement = arrange(song);
+    if (arrangement.seconds > MAX_SONG_SECONDS) {
+      const length = `${Math.floor(arrangement.seconds / 60)}:${String(Math.round(arrangement.seconds % 60)).padStart(2, '0')}`;
+      return { failed: true, text: `[not rendered] the song would run ${length}, over the ${MAX_SONG_SECONDS / 60} minute limit. Shorten it or raise the tempo; the song itself reads without problems.` };
+    }
     const file = this.soundFontFile();
     if (file === null) {
       return { failed: true, text: `[not rendered] no SoundFont file: ${this.opts.cfg.soundfontFile || `${ASSETS_DIR} holds no .sf2 or .sf3`}. The song itself reads without problems.` };
     }
-    const arrangement = arrange(song);
-    const audio = await render(arrangement, this.soundFont.load(file));
+    const controller = new AbortController();
+    this.rendering = controller;
+    const outcome = await render(arrangement, this.soundFont.load(file), controller.signal)
+      .then((audio) => ({ audio }))
+      .catch((error: unknown) => ({ error }));
+    if (this.rendering === controller) this.rendering = null;
+    if ('error' in outcome) {
+      if (controller.signal.aborted) return { failed: true, text: '[not rendered] rendering was stopped before it finished; the song itself reads without problems.' };
+      throw outcome.error;
+    }
+    const audio = outcome.audio;
     const dir = this.outputDir(), name = slug(song.title);
     const wav = join(dir, `${name}.wav`);
     writeFileSync(wav, wavBytes(audio));
@@ -325,7 +349,7 @@ export class ComposeWorld implements World {
       else { sections.push(section); added.push(String(section.name)); }
     }
     const merged: Stored = { ...stored, sections };
-    for (const key of ['tempo', 'key', 'lead', 'form', 'meter'] as const) if (change[key] !== undefined && change[key] !== null) merged[key] = change[key];
+    for (const key of ['tempo', 'key', 'lead', 'form', 'meter', 'drumKit'] as const) if (change[key] !== undefined && change[key] !== null) merged[key] = change[key];
     if (change.motifs && typeof change.motifs === 'object') merged.motifs = { ...((stored.motifs as object) ?? {}), ...(change.motifs as object) };
     if (change.form === undefined && Array.isArray(stored.form)) merged.form = [...(stored.form as string[]), ...added];
     return this.renderStored(merged, found);
@@ -382,6 +406,11 @@ export class ComposeWorld implements World {
   }
 
   private instruments(args: Record<string, unknown>): ToolOutcome {
+    const source = typeof args.source === 'string' ? args.source.trim().toLowerCase() : '';
+    if (source === 'bank') return this.bankInstruments(args);
+    if (source !== '' && source !== 'gm') {
+      return { failed: true, text: `[not listed] source "${source}" is neither "gm" nor "bank".` };
+    }
     const category = typeof args.category === 'string' ? args.category.trim() : '';
     const query = typeof args.query === 'string' ? args.query.trim() : '';
     const rawProgram = args.program;
@@ -413,14 +442,56 @@ export class ComposeWorld implements World {
     return { text: rows.join('\n') + more };
   }
 
+  /** `compose_instruments` with `source: "bank"`: what the installed SoundFont itself holds. */
+  private bankInstruments(args: Record<string, unknown>): ToolOutcome {
+    const file = this.soundFontFile();
+    if (file === null) {
+      return { failed: true, text: '[not listed] no SoundFont is installed. Set soundfontFile in this World\'s settings, or put an .sf2/.sf3 in the package assets folder.' };
+    }
+    const query = typeof args.query === 'string' ? args.query.trim() : '';
+    const number = (value: unknown): number | undefined => typeof value === 'number' && Number.isInteger(value)
+      ? value
+      : typeof value === 'string' && /^\d{1,3}$/.test(value.trim()) ? Number(value.trim()) : undefined;
+    const rawProgram = args.program, rawBank = args.bank;
+    const program = number(rawProgram), bank = number(rawBank);
+    if (rawProgram !== undefined && rawProgram !== null && rawProgram !== '' && program === undefined) {
+      return { failed: true, text: '[not listed] program must be a number 0–127.' };
+    }
+    if (program !== undefined && (program < 0 || program > 127)) {
+      return { failed: true, text: `[not listed] program ${program} is outside 0–127.` };
+    }
+    if (rawBank !== undefined && rawBank !== null && rawBank !== '' && bank === undefined) {
+      return { failed: true, text: '[not listed] bank must be a number 0–127.' };
+    }
+    if (bank !== undefined && (bank < 0 || bank > 127)) {
+      return { failed: true, text: `[not listed] bank ${bank} is outside 0–127.` };
+    }
+    const presets = this.soundFont.load(file).presets;
+    if (query === '' && program === undefined && bank === undefined) {
+      const summary = bankSummary(presets);
+      const banks = summary.banks.map(([id, count]) => `${id} ${count}`).join(', ');
+      return { text: `${basename(file)}: ${summary.total} presets, ${summary.drums} drum kits; presets per bank: ${banks}.\nFilter with query, program 0–127 or bank 0–127. Write a melodic row as its "gm <program> bank <bank>" field; pass a drum row's program as the song's drumKit.` };
+    }
+    const { rows, total } = bankPresets(presets, { query: query === '' ? undefined : query, program, bank });
+    if (rows.length === 0) {
+      return { text: `No preset matches ${[query && `"${query}"`, program !== undefined && `program ${program}`, bank !== undefined && `bank ${bank}`].filter(Boolean).join(', ')} in ${basename(file)}. Call source "bank" with no filter for the banks.` };
+    }
+    const lines = rows.map((row) => `${row.name} | ${row.write}${row.drums ? ' | drum kit' : ''}`);
+    const more = total > rows.length ? `\n… ${total - rows.length} more; narrow the query.` : '';
+    return { text: lines.join('\n') + more };
+  }
+
   private read(args: Record<string, unknown>): ToolOutcome {
     const dir = this.outputDir();
     const title = typeof args.title === 'string' ? args.title.trim() : '';
     if (title === '') {
-      const songs = readdirSync(dir).filter((f) => f.endsWith('.wav')).map((f) => {
-        const name = f.slice(0, -4);
+      const songs = readdirSync(dir).filter((f) => f.endsWith('.json') && !/\.(v\d+|levels)\.json$/.test(f)).map((f) => {
+        const name = f.slice(0, -5);
+        const wav = join(dir, `${name}.wav`);
+        const rendered = existsSync(wav);
         const versions = readdirSync(dir).filter((v) => v.startsWith(`${name}.v`) && v.endsWith('.json')).length;
-        return `- ${name} (${versions} version${versions === 1 ? '' : 's'}, last rendered ${statSync(join(dir, f)).mtime.toISOString().slice(0, 16).replace('T', ' ')} UTC)`;
+        const when = statSync(rendered ? wav : join(dir, f)).mtime.toISOString().slice(0, 16).replace('T', ' ');
+        return `- ${name} (${versions} version${versions === 1 ? '' : 's'}, ${rendered ? `last rendered ${when}` : `not rendered, written ${when}`} UTC)`;
       });
       const phrases = readdirSync(this.phraseDir()).filter((f) => f.endsWith('.json')).map((f) => {
         const stored = JSON.parse(readFileSync(join(this.phraseDir(), f), 'utf8')) as StoredPhrase;

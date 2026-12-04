@@ -129,3 +129,25 @@ describe('band', () => {
     expect(measure(song).outside.map((o) => o.bar)).toEqual([1]);
   });
 });
+
+describe('limits and drafts', () => {
+  it('lists a song that was written but never rendered', async () => {
+    const ctx = fakeWorldContext(COMPOSE, { scratchDir });
+    ctx.persist({ outputDir: scratchDir });
+    writeFileSync(join(scratchDir, 'Draft.json'), JSON.stringify(sheet({ title: 'Draft' })));
+    const world = COMPOSE.create(ctx);
+    const tool = world.tools().find((t) => t.name === 'compose_read')!;
+    const out = await tool.handler({}, {} as ToolCallContext) as ToolOutcome;
+    expect(out.text).toContain('Draft');
+    expect(out.text).toContain('not rendered');
+  });
+
+  it('refuses a song over the fifteen minute limit before it needs a SoundFont', async () => {
+    const world = COMPOSE.create(fakeWorldContext(COMPOSE, { scratchDir }));
+    const chords = Array.from({ length: 200 }, () => 'C').join(' | ');
+    const tool = world.tools().find((t) => t.name === 'compose_render')!;
+    const out = await tool.handler(sheet({ tempo: 30, sections: [{ name: 'A', groove: 'pop', chords }] }), {} as ToolCallContext) as ToolOutcome;
+    expect(out.failed).toBe(true);
+    expect(out.text).toContain('15 minute limit');
+  });
+});
