@@ -3,6 +3,8 @@
 export interface Instrument {
   name: string;
   program: number;
+  /** Bank select MSB (CC0) for a preset outside bank 0; absent means 0. */
+  bank?: number;
   lo: number;
   hi: number;
 }
@@ -176,6 +178,141 @@ const TABLE: Row[] = [
 
 export const INSTRUMENT_NAMES: string[] = TABLE.map((row) => row.name);
 
+/**
+ * Chinese names people ask for, mapped to the closest General MIDI program. Kept apart from the
+ * rows so the English table stays readable; `plainName` leaves them unchanged, so lookup works.
+ */
+const ZH_ALIASES: Record<string, string[]> = {
+  piano: ['钢琴'],
+  'bright piano': ['亮音钢琴'],
+  'electric grand piano': ['电声大钢琴'],
+  'honky-tonk piano': ['酒吧钢琴'],
+  'electric piano': ['电钢琴'],
+  'electric piano 2': ['电钢琴2'],
+  harpsichord: ['羽管键琴', '大键琴'],
+  clavinet: ['克拉维琴'],
+  celesta: ['钢片琴'],
+  glockenspiel: ['钟琴'],
+  'music box': ['八音盒'],
+  vibraphone: ['颤音琴'],
+  marimba: ['马林巴'],
+  xylophone: ['木琴'],
+  'tubular bells': ['管钟', '编钟'],
+  dulcimer: ['扬琴'],
+  organ: ['风琴'],
+  'percussive organ': ['打击风琴'],
+  'rock organ': ['摇滚风琴'],
+  'church organ': ['管风琴'],
+  'reed organ': ['簧风琴'],
+  accordion: ['手风琴'],
+  harmonica: ['口琴', '笙'],
+  'tango accordion': ['探戈手风琴', '班多钮'],
+  'nylon guitar': ['古典吉他', '吉他'],
+  'steel guitar': ['民谣吉他', '钢弦吉他'],
+  'jazz guitar': ['爵士吉他'],
+  'clean guitar': ['清音吉他', '电吉他'],
+  'muted guitar': ['闷音吉他'],
+  'overdrive guitar': ['过载吉他'],
+  'distortion guitar': ['失真吉他'],
+  'guitar harmonics': ['吉他泛音'],
+  'acoustic bass': ['原声贝斯', '倍低音'],
+  'electric bass': ['电贝斯', '贝斯', '低音吉他'],
+  'pick bass': ['拨片贝斯'],
+  'fretless bass': ['无品贝斯'],
+  'slap bass 1': ['击弦贝斯'],
+  'slap bass 2': ['击弦贝斯2'],
+  'synth bass': ['合成贝斯'],
+  'synth bass 2': ['合成贝斯2'],
+  violin: ['小提琴'],
+  viola: ['中提琴'],
+  cello: ['大提琴'],
+  contrabass: ['低音提琴', '倍低音提琴'],
+  'tremolo strings': ['颤弓弦乐'],
+  pizzicato: ['拨弦'],
+  harp: ['竖琴'],
+  timpani: ['定音鼓'],
+  strings: ['弦乐', '弦乐组'],
+  'string ensemble 2': ['慢弦乐'],
+  'synth strings 1': ['合成弦乐'],
+  'synth strings 2': ['合成弦乐2'],
+  choir: ['合唱', '人声合唱'],
+  'voice oohs': ['人声', '哦声'],
+  'synth voice': ['合成人声'],
+  'orchestra hit': ['管弦乐重击'],
+  trumpet: ['小号'],
+  trombone: ['长号'],
+  tuba: ['大号', '低音号'],
+  'muted trumpet': ['弱音小号'],
+  'french horn': ['圆号', '法国号'],
+  brass: ['铜管', '铜管组'],
+  'synth brass 1': ['合成铜管'],
+  'synth brass 2': ['合成铜管2'],
+  'soprano sax': ['高音萨克斯'],
+  'alto sax': ['萨克斯', '中音萨克斯'],
+  'tenor sax': ['次中音萨克斯'],
+  'baritone sax': ['上低音萨克斯'],
+  oboe: ['双簧管'],
+  'english horn': ['英国管'],
+  bassoon: ['巴松', '大管'],
+  clarinet: ['单簧管', '黑管'],
+  piccolo: ['短笛'],
+  flute: ['长笛', '笛子'],
+  recorder: ['竖笛'],
+  'pan flute': ['排箫', '排笛'],
+  'blown bottle': ['吹瓶'],
+  shakuhachi: ['尺八', '箫'],
+  whistle: ['口哨'],
+  ocarina: ['陶笛'],
+  'synth lead': ['方波主音', '合成主音'],
+  'saw lead': ['锯齿主音'],
+  'calliope lead': ['汽笛风琴主音'],
+  'chiff lead': ['气声主音'],
+  'charang lead': ['查朗主音'],
+  'voice lead': ['人声主音'],
+  'fifths lead': ['五度主音'],
+  'bass lead': ['贝斯主音'],
+  'new age pad': ['新世纪铺底'],
+  'synth pad': ['合成铺底', '暖铺底'],
+  'polysynth pad': ['复音铺底'],
+  'choir pad': ['合唱铺底'],
+  'bowed pad': ['弓弦铺底'],
+  'metallic pad': ['金属铺底'],
+  'halo pad': ['光环铺底'],
+  'sweep pad': ['扫频铺底'],
+  'rain fx': ['雨声'],
+  'soundtrack fx': ['配乐'],
+  'crystal fx': ['水晶'],
+  'atmosphere fx': ['氛围'],
+  'brightness fx': ['明亮'],
+  'goblins fx': ['妖怪'],
+  'echoes fx': ['回声'],
+  'sci-fi fx': ['科幻'],
+  sitar: ['西塔琴'],
+  banjo: ['班卓琴'],
+  shamisen: ['三味线', '琵琶'],
+  koto: ['古筝', '古琴'],
+  kalimba: ['卡林巴', '拇指琴'],
+  'bag pipe': ['风笛'],
+  fiddle: ['二胡', '马头琴'],
+  shanai: ['唢呐'],
+  'tinkle bell': ['铃铛'],
+  agogo: ['阿哥哥'],
+  'steel drums': ['钢鼓'],
+  woodblock: ['木鱼'],
+  'taiko drum': ['太鼓', '中国鼓'],
+  'melodic tom': ['嗵鼓'],
+  'synth drum': ['合成鼓'],
+  'reverse cymbal': ['反镲'],
+  'guitar fret noise': ['换把声'],
+  'breath noise': ['呼吸声'],
+  seashore: ['海浪'],
+  'bird tweet': ['鸟鸣', '鸟叫'],
+  'telephone ring': ['电话铃'],
+  helicopter: ['直升机'],
+  applause: ['掌声'],
+  gunshot: ['枪声'],
+};
+
 /** The common names kept in the tool descriptions; the full list is read with compose_instruments. */
 export const COMMON_INSTRUMENT_NAMES: string[] = [
   'piano', 'electric piano', 'nylon guitar', 'electric bass', 'violin', 'cello', 'trumpet', 'flute',
@@ -234,7 +371,7 @@ export const INSTRUMENT_CATALOG: CatalogEntry[] = TABLE.map((row) => ({
   program: row.program,
   lo: row.lo,
   hi: row.hi,
-  aliases: row.aliases,
+  aliases: [...row.aliases, ...(ZH_ALIASES[row.name] ?? [])],
   category: categoryOfProgram(row.program),
   anyRange: row.lo === 0 && row.hi === 127,
 }));
@@ -244,16 +381,20 @@ const DRUM_KIT: CatalogEntry = {
   program: -1,
   lo: 27,
   hi: 87,
-  aliases: ['drum kit', 'kit', 'percussion'],
+  aliases: ['drum kit', 'kit', 'percussion', '鼓', '架子鼓', '鼓组'],
   category: 'drums',
   anyRange: false,
 };
+
+for (const name of Object.keys(ZH_ALIASES)) {
+  if (!TABLE.some((row) => row.name === name)) throw new Error(`Chinese aliases name an unknown instrument: ${name}`);
+}
 
 const BY_NAME = new Map<string, Instrument>();
 const SEEN_NAMES = new Set<string>();
 for (const row of TABLE) {
   const def = { name: row.name, program: row.program, lo: row.lo, hi: row.hi };
-  for (const key of [row.name, ...row.aliases]) {
+  for (const key of [row.name, ...row.aliases, ...(ZH_ALIASES[row.name] ?? [])]) {
     const normalized = plainName(key);
     if (SEEN_NAMES.has(normalized)) throw new Error(`duplicate instrument name: ${key}`);
     SEEN_NAMES.add(normalized);
@@ -264,8 +405,16 @@ for (const row of TABLE) {
 /** A name from the table, or `gm 105`: any General MIDI program by its number 0–127 (no range is known for those). */
 export function findInstrument(name: string): Instrument | null {
   const key = plainName(name);
-  const numbered = /^(?:gm|program)\s*#?(\d{1,3})$/.exec(key);
-  if (numbered && Number(numbered[1]) <= 127) return { name: `gm ${Number(numbered[1])}`, program: Number(numbered[1]), lo: 0, hi: 127 };
+  const numbered = /^(?:gm|program)\s*#?(\d{1,3})(?:\s+bank\s*#?(\d{1,3}))?$/.exec(key);
+  if (numbered) {
+    const program = Number(numbered[1]);
+    const bank = numbered[2] === undefined ? 0 : Number(numbered[2]);
+    if (program <= 127 && bank <= 127) {
+      return bank === 0
+        ? { name: `gm ${program}`, program, lo: 0, hi: 127 }
+        : { name: `gm ${program} bank ${bank}`, program, bank, lo: 0, hi: 127 };
+    }
+  }
   return BY_NAME.get(key) ?? null;
 }
 

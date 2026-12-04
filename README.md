@@ -11,10 +11,10 @@ Owner: `src/definition.ts`、`src/world.ts`、`src/tools.ts`
 
 | 工具 | 作用 |
 |---|---|
-| `compose_render` | 渲染一整首。有问题时不渲染，回执逐条列出问题，曲子留作草稿 |
+| `compose_render` | 渲染一整首。有问题时不渲染，回执逐条列出问题，曲子留作草稿;最长 15 分钟，超过时不渲染 |
 | `compose_revise` | 只给出要改的部分(某几段、动机、速度、段落顺序),合进已有的曲子或草稿后重新渲染。`abc` 记谱没有这个工具 |
 | `compose_phrase` | 写下一个乐句(一行，可带别的声部、和弦、律动)并立刻渲染，按名字存进乐句本;同名覆盖。`abc` 记谱下交一段 ABC |
-| `compose_instruments` | 查乐器目录：不带参数列分类和数量，可按分类、名字/别名片段或 GM program 0–127 过滤;每行给名字、program、MIDI 音域和别名 |
+| `compose_instruments` | 查乐器目录：不带参数列分类和数量，可按分类、名字/别名片段或 GM program 0–127 过滤;每行给名字、program、MIDI 音域和别名。`source: "bank"` 改查音色库里真实存在的 preset(含鼓组)，每行给出可直接写进谱子的字段 |
 | `compose_read` | 不带名字列出写过的曲子和乐句;带曲名或乐句名取回它，写的时候是什么记法就还什么记法，键盘录的还它的音符数据 |
 | `compose_play` | 在配置里选定的输出设备上播放一首曲子或一个乐句(World 自己出声);开始播放就返回，再播会先停掉上一个 |
 | `compose_stop` | 停止 `compose_play` 正在播的声音 |
@@ -64,13 +64,16 @@ World 推一种事件 `compose.take`(见「键盘与乐句」)。文件写在 `o
 - **力度**:`(pp)` `(p)` `(mp)` `(mf)` `(f)` `(ff)` 不占格子，从那里起管这一行的力度;`(<)` `(>)` 渐强渐弱到下一个记号。没写记号的行由段落能量定力度。
 - **和弦**一小节 1 到 8 个，平分这一小节;`-` 延长，`%` 重复，`N.C.` 让乐队休息。认得的写法见 `src/theory.ts` 的 `parseChord`。
 - **动机**:`motifs` 里起名，一个小节写 `@名字` 就是它,`@名字+1`、`@名字-2` 按调内音级上下移;前面可以带力度记号。
-- **声部**:键是乐器名。`piano:left`、`drums:hats` 这样带标签的键让同一件乐器多一行;`gm 105` 是 GM 音色号，128 个 program 都能这样写。
+- **声部**:键是乐器名。`piano:left`、`drums:hats` 这样带标签的键让同一件乐器多一行;`gm 105` 是 GM 音色号，128 个 program 都能这样写;
+  `gm 0 bank 8` 选 bank 里的变体(bank 0–127,渲染时先发 bank select 再发 program)。
   `drums` 行写鼓的字母，也可以写 GM 打击乐键号(`K+56`)。
 - **段落**:`like` 抄一段再改;`form` 给演奏顺序，段名可以重复;`stops` 里的小节乐队只在第一拍给一下，然后停。
   每段可以有自己的 `tempo`、`meter`、`key`。拍号写 `4/4`、`3/4`、`6/8`、`5/4`、`7/8` 这类，一小节 1 到 8 个四分音符;速度一律按四分音符数。
 - **律动**(`src/grooves.ts`):pop、rock、ballad、bossa、samba、swing、waltz、funk、lofi、dance、ambient、none。`energy` 1 到 5 决定用稀疏、标准还是密集的型，
   哪些鼓的层进来，以及整体力度。waltz 要 3/4,其余除 ambient 和 none 外要 4/4。
 - **乐器**:128 种通用 MIDI 音色，名字和音域见 `src/instruments.ts`;工具里用 `compose_instruments` 按分类或关键词查，也可以写 `gm 0–127`。
+  中文名按最接近的 GM 音色解析：古筝、古琴→`koto`,二胡、马头琴→`fiddle`,笛子→`flute`,箫→`shakuhachi`,琵琶→`shamisen`,唢呐→`shanai`,扬琴→`dulcimer`,笙→`harmonica`,编钟→`tubular bells`,中国鼓→`taiko`;完整映射在 `ZH_ALIASES`。
+- **鼓组**:整首可以带 `drumKit` 字段(`sheet` 与 `notes`),值是鼓组 program;不写用音色库的第一套鼓。`score` 文本与 ABC 暂时只能用默认鼓组。
 
 ### 文本总谱(`score`)
 
@@ -119,7 +122,8 @@ piano:left: C3+G3 - - C3+G3 - - | C3+G3 - - - - -
 | 一件乐器一行，一次一个音 | `+` 叠音;`乐器:标签` 多开一行 |
 | 一小节只能等分成 4、8、16 这类格数 | `[..]` 分组 |
 | 全曲一个拍号(4/4 或 3/4)、一个速度、一个调 | 各段自己的 `meter`、`tempo`、`key`;拍号放开到一小节 1 到 8 个四分音符。律动只有 4/4 和 3/4 的，别的拍号下乐队得自己写 |
-| 128 种乐器、几个鼓的字母 | `gm 0–127`、GM 打击乐键号;名字和音域用 `compose_instruments` 查 |
+| 128 种乐器、几个鼓的字母 | `gm 0–127`、`gm <program> bank <bank>`、GM 打击乐键号;名字、音域与 bank 里的 preset 用 `compose_instruments` 查;中文名也能写 |
+| 整首用音色库的第一套鼓 | `drumKit` 选别的鼓组(`sheet` 与 `notes`) |
 
 没有留开关的：渲染时几毫秒的随机抖动、各角色的音量声像混响、结尾的响度处理。
 
@@ -171,6 +175,8 @@ node scripts/fetch-soundfont.mjs
 ```
 
 下载到 `assets/`,发布的包带上它(`prepack` 会先跑这个脚本)。别的 SoundFont 用 `soundfontFile` 指过去。
+这个库有 309 个 preset(旋律 272 个、鼓组 37 个):GM 的 128 个 program 之外，还有按 bank 分的变体，17 号 bank 有 66 个，8 号 bank 有 29 个。
+`compose_instruments` 的 `source: "bank"` 读的就是当前音色库的实际内容;换库以后以查到的为准。
 合成用 [spessasynth_core](https://github.com/spessasus/spessasynth_core)(Apache-2.0,纯 JavaScript),一分钟的曲子渲染约 1 秒。
 
 ## 开发
@@ -190,6 +196,7 @@ pnpm typecheck && pnpm test
 | `src/sheet.ts` | `Song` 的形状;把字段读成 `Song`,收集全部问题 |
 | `src/score.ts` | 文本总谱与字段互转 |
 | `src/abc.ts` | 把 ABC 读成 `Song` |
+| `src/bank.ts` | 从音色库的 preset 列表里筛 bank 变体，生成可写回谱子的字段 |
 | `src/grooves.ts` | 各律动的伴奏型 |
 | `src/arrange.ts` | 生成乐队留下的角色、过门、停顿，把拍换成秒(各段各自的速度),加几毫秒的随机抖动(种子取自曲名，重渲结果不变) |
 | `src/synth.ts` | SoundFont 渲染、响度处理、WAV |

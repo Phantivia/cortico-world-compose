@@ -11,6 +11,20 @@ const spelled = (song: Song, name: string) => part(song, name).notes.map((n) => 
 const p = (name: string) => parsePitch(name)!;
 const problemsOf = (run: () => unknown): string => { try { run(); return ''; } catch (e) { return (e as SheetError).problems.join('\n'); } };
 
+describe('drum kit and bank', () => {
+  it('reads drumKit and rejects a program outside 0–127', () => {
+    const song = readSong(sheet([{ name: 'A', groove: 'pop', chords: 'C' }], { drumKit: 25 }));
+    expect(song.drumKit).toBe(25);
+    expect(arrange(song).drumKit).toBe(25);
+    expect(problemsOf(() => readSong(sheet([{ name: 'A', groove: 'pop', chords: 'C' }], { drumKit: 200 })))).toContain('drumKit 200');
+  });
+
+  it('a part names a preset outside bank 0 with "gm <program> bank <bank>"', () => {
+    const song = readSong(sheet([{ name: 'A', melody: 'C5', parts: { 'gm 0 bank 8': 'C5' } }]));
+    expect(part(song, 'gm 0 bank 8').instrument).toMatchObject({ program: 0, bank: 8 });
+  });
+});
+
 describe('line notation', () => {
   it('a group shares its slot, stacked pitches start together and a hold lengthens all of them', () => {
     const song = readSong(sheet([{ name: 'A', melody: 'C5 [D5 E5 F5] G5+B5 -' }]));

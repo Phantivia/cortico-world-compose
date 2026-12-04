@@ -12,7 +12,7 @@ export type Role = 'lead' | 'part' | 'comp' | 'bass' | 'drums';
 export interface TimedNote { at: number; until: number; pitch: number; velocity: number }
 export interface Track { name: string; role: Role; instrument: Instrument | null; notes: TimedNote[] }
 /** `barTimes` holds the second at which each bar starts, and after the last one the second at which the song ends. */
-export interface Arrangement { tracks: Track[]; seconds: number; leadIn: number; barTimes: number[] }
+export interface Arrangement { tracks: Track[]; seconds: number; leadIn: number; barTimes: number[]; drumKit?: number }
 
 const LEAD_IN = 0.3;
 const TAIL = 2.5;
@@ -198,5 +198,5 @@ export function arrange(song: Song): Arrangement {
   let t = LEAD_IN;
   for (const s of song.sections) for (let b = 0; b < s.barCount; b++) { barTimes.push(t); t += s.beats * 60 / s.tempo; }
   barTimes.push(t);
-  return { tracks, seconds: Math.max(end, t) + TAIL, leadIn: LEAD_IN, barTimes };
+  return { tracks, seconds: Math.max(end, t) + TAIL, leadIn: LEAD_IN, barTimes, drumKit: song.drumKit };
 }

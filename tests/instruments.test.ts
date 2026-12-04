@@ -43,7 +43,24 @@ describe('instrument catalog', () => {
     expect(findInstrument('overdrive guitar')?.program).toBe(29);
     expect(findInstrument('gm 105')?.program).toBe(105);
     expect(findInstrument('program #127')?.program).toBe(127);
+    expect(findInstrument('gm 0 bank 8')).toMatchObject({ program: 0, bank: 8, name: 'gm 0 bank 8' });
+    expect(findInstrument('gm 0 bank 0')).toMatchObject({ program: 0, name: 'gm 0' });
+    expect(findInstrument('gm 0 bank 128')).toBeNull();
     expect(findInstrument('gm 128')).toBeNull();
+  });
+
+  it('resolves Chinese instrument names to the closest General MIDI program', () => {
+    expect(findInstrument('古筝')?.program).toBe(107);
+    expect(findInstrument('古琴')?.program).toBe(107);
+    expect(findInstrument('二胡')?.program).toBe(110);
+    expect(findInstrument('笛子')?.program).toBe(73);
+    expect(findInstrument('箫')?.program).toBe(77);
+    expect(findInstrument('琵琶')?.program).toBe(106);
+    expect(findInstrument('唢呐')?.program).toBe(111);
+    expect(findInstrument('扬琴')?.program).toBe(15);
+    expect(findInstrument('管子')).toBeNull();
+    expect(catalogEntries({ query: '古筝' }).map((entry) => entry.name)).toEqual(['koto']);
+    expect(catalogEntries({ query: '架子鼓' }).map((entry) => entry.name)).toEqual(['drums']);
   });
 
   it('maps programs back to their names', () => {
