@@ -42,7 +42,7 @@ const PART_KEYS =
 
 const INSTRUMENT_TEXT =
   `Common: ${COMMON_INSTRUMENT_NAMES.join(', ')}, drums. ` +
-  'All 128 and their ranges: call compose_instruments; or write "gm 0–127".';
+  'All 128 and their ranges: call compose_instruments; or write "gm 0–127". Chinese names work too (古筝, 二胡, 笛子).';
 
 const METER_TEXT = 'Like "4/4", "3/4", "6/8", "5/4", "7/8": a bar of 1 to 8 quarter notes. Default 4/4. Tempo counts quarter notes in every meter.';
 
