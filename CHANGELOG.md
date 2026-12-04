@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.0
+
+- 乐器表加中文别名：古筝/古琴、二胡、笛子、箫、琵琶、唢呐、扬琴等按最接近的 General MIDI 音色解析；回执按表里的英文名记账。
+- `compose_instruments` 新增 `source: "bank"`：读已安装音色库里真实存在的 preset，每行给出可直接写的字段（`gm <program> bank <bank>` 或 `drum kit <program>`），可按 query、program、bank 过滤；不带过滤时给每个 bank 的 preset 数量。
+- 声部可以写 `gm <program> bank <bank>`，用 bank 0 以外的变体；渲染时先发 bank select（CC0）再发 program。默认音色库里 17 号 bank 有 66 个变体，8 号 bank 有 29 个。
+- 新歌字段 `drumKit`：选鼓组 program，`sheet` 与 `notes` 两种记谱可用；不写时用音色库的第一套鼓。ABC 与 score 文本暂时只能用默认鼓组。
+- `compose_read` 无标题时也列出只有谱子、没有音频的草稿，标「not rendered」。
+- 渲染接入 `AbortSignal`：停止 World 会中断正在进行的渲染，不再等整首渲完。
+- 新增长度上限 15 分钟；超过时在渲染前拒绝并给出时长与原因，不再让整首 Float32 和 WAV 把进程撑大。
+
 ## 0.4.1
 
 - 设备播放的 audify 移进独立子进程：主进程不再加载原生音频模块，同一台机器上别的扩展也带 audify 时，两份不会在同一个 Node 进程里相遇（以前会 `AddEnvironmentCleanupHook` 断言失败，exit 134）。
