@@ -1,54 +1,220 @@
 /**
- * Plays a rendered WAV on a chosen output device through RtAudio (audify). One song at a time; starting
- * another stops the one playing. Frames are fed a little ahead of the clock, so stopping is immediate.
+ * Plays a rendered WAV on a chosen output device through RtAudio (audify), which lives in a
+ * player process of its own: the host process never loads the native addon, so another World
+ * loading its own copy cannot collide with this one.
  */
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { fork, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import type { PlaybackDevice, PlayerCommand, PlayerEndedEvent, PlayerReply, PlayerRequest } from './player-ipc.ts';
 
-interface RtAudioLike {
-  openStream(out: { deviceId: number; nChannels: number; firstChannel: number }, input: null, format: number, sampleRate: number,
-    frameSize: number, streamName: string, inputCallback: null, frameOutputCallback: null): void;
-  closeStream(): void;
-  start(): void;
-  write(buf: Buffer): void;
-  getDevices(): Array<{ id: number; name: string; outputChannels: number }>;
-  getDefaultOutputDevice(): number;
-  isStreamOpen(): boolean;
+const CHILD_ENTRY = fileURLToPath(new URL('./player-child.ts', import.meta.url));
+const DEVICES_TIMEOUT_MS = 5_000;
+/** Reading and resampling a long WAV happens before the device accepts the stream. */
+const PLAY_TIMEOUT_MS = 30_000;
+/** The player process exits after this long without a command, so an idle World holds nothing. */
+const IDLE_MS = 30_000;
+
+/** Last device list the player process reported; configOptions is synchronous and reads this. */
+let cachedDevices: PlaybackDevice[] = [];
+
+export interface Playing { title: string; device: string; seconds: number; startedAtMs: number }
+
+export interface AudioTransport {
+  onEnded: (() => void) | null;
+  request(request: PlayerRequest, timeoutMs: number): Promise<PlayerReply>;
+  notify(request: PlayerRequest): void;
+  dispose(): Promise<void>;
 }
-interface AudifyModule {
-  RtAudio: new (api?: number) => RtAudioLike;
-  RtAudioFormat: { RTAUDIO_SINT16: number };
-  RtAudioApi: { WINDOWS_WASAPI: number };
+
+function childArgv(): string[] {
+  return process.execArgv.some((arg) => /tsx/.test(arg)) ? [...process.execArgv] : ['--import', 'tsx'];
 }
 
-const FRAME = 1024;
-const AHEAD_SECONDS = 0.5;
+class ForkTransport implements AudioTransport {
+  onEnded: (() => void) | null = null;
+  private child: ChildProcess | null = null;
+  private seq = 0;
+  private readonly pending = new Map<number, { resolve: (reply: PlayerReply) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
-/** Loaded on first use: the native module stays out of processes that never play. */
-function loadAudify(): AudifyModule | null {
-  try {
-    return createRequire(import.meta.url)('audify') as AudifyModule;
-  } catch {
-    return null;
+  private ensure(): ChildProcess {
+    if (this.child?.connected) return this.child;
+    const child = fork(CHILD_ENTRY, [], {
+      execArgv: childArgv(),
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      windowsHide: true,
+    });
+    child.on('message', (message: PlayerReply | PlayerEndedEvent) => this.receive(message));
+    child.on('exit', () => {
+      this.fail(new Error('the audio process exited'));
+      if (this.child === child) this.child = null;
+    });
+    child.on('error', (error) => this.fail(error));
+    this.child = child;
+    return child;
+  }
+
+  private receive(message: PlayerReply | PlayerEndedEvent): void {
+    if (!message) return;
+    if ('event' in message && message.event === 'ended') {
+      this.onEnded?.();
+      return;
+    }
+    const reply = message as PlayerReply;
+    const pending = this.pending.get(reply.id);
+    if (!pending) return;
+    this.pending.delete(reply.id);
+    clearTimeout(pending.timer);
+    pending.resolve(reply);
+  }
+
+  private fail(error: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+
+  request(request: PlayerRequest, timeoutMs: number): Promise<PlayerReply> {
+    const child = this.ensure();
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error('the audio process did not answer'));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        child.send({ id, ...request } as PlayerCommand, (error) => {
+          if (!error) return;
+          const pending = this.pending.get(id);
+          if (!pending) return;
+          this.pending.delete(id);
+          clearTimeout(pending.timer);
+          pending.reject(error);
+        });
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  notify(request: PlayerRequest): void {
+    try {
+      this.child?.send({ id: ++this.seq, ...request } as PlayerCommand, () => { /* stop is best-effort */ });
+    } catch {
+      /* the process is already gone */
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.fail(new Error('the audio process was stopped'));
+    const child = this.child;
+    this.child = null;
+    if (!child) return;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      child.once('exit', finish);
+      try { child.kill(); } catch { finish(); }
+      const timer = setTimeout(finish, 1_500);
+      timer.unref?.();
+    });
   }
 }
 
-// On Windows RtAudio picks ASIO first when a vendor driver is installed; WASAPI lists the system's own devices.
-const apiOf = (audify: AudifyModule): number | undefined => (process.platform === 'win32' ? audify.RtAudioApi.WINDOWS_WASAPI : undefined);
+export class Player {
+  private transport: AudioTransport | null = null;
+  private current: Playing | null = null;
+  private idle: ReturnType<typeof setTimeout> | null = null;
 
-export interface PlaybackDevice { name: string; isDefault: boolean }
+  constructor(private readonly createTransport: () => AudioTransport = () => new ForkTransport()) {}
 
-/** Output devices of this computer; empty when the audio layer is unavailable. */
+  /** What is sounding now, or null. */
+  playing(): Playing | null {
+    return this.current;
+  }
+
+  /** Refreshes the device list the settings dropdown reads. */
+  async refreshDevices(): Promise<PlaybackDevice[]> {
+    const reply = await this.ensureTransport().request({ cmd: 'devices' }, DEVICES_TIMEOUT_MS);
+    if (!reply.ok) throw new Error(reply.error);
+    if (!('devices' in reply)) throw new Error('the audio process returned no device list');
+    cachedDevices = reply.devices;
+    this.scheduleIdle();
+    return cachedDevices;
+  }
+
+  /** Starts playback and resolves once the device has accepted the stream. */
+  async play(title: string, file: string, deviceName: string, volume: number): Promise<Playing> {
+    this.stop();
+    const reply = await this.ensureTransport().request({ cmd: 'play', file, device: deviceName, volume }, PLAY_TIMEOUT_MS);
+    if (!reply.ok) throw new Error(reply.error);
+    if (!('seconds' in reply)) throw new Error('the audio process returned no playback length');
+    const playing: Playing = { title, device: reply.device, seconds: reply.seconds, startedAtMs: Date.now() };
+    this.current = playing;
+    this.cancelIdle();
+    return playing;
+  }
+
+  /** Stops what is playing; returns it, or null when nothing was. The player process is told without waiting. */
+  stop(): Playing | null {
+    const was = this.current;
+    this.current = null;
+    this.transport?.notify({ cmd: 'stop' });
+    if (was) this.scheduleIdle();
+    return was;
+  }
+
+  /** Stops playback and closes the player process. */
+  async dispose(): Promise<void> {
+    this.cancelIdle();
+    this.current = null;
+    const transport = this.transport;
+    this.transport = null;
+    await transport?.dispose();
+  }
+
+  private ensureTransport(): AudioTransport {
+    if (!this.transport) {
+      const transport = this.createTransport();
+      transport.onEnded = () => {
+        this.current = null;
+        this.scheduleIdle();
+      };
+      this.transport = transport;
+    }
+    return this.transport;
+  }
+
+  private scheduleIdle(): void {
+    this.cancelIdle();
+    if (this.current) return;
+    this.idle = setTimeout(() => {
+      this.idle = null;
+      const transport = this.transport;
+      this.transport = null;
+      void transport?.dispose();
+    }, IDLE_MS);
+    this.idle.unref?.();
+  }
+
+  private cancelIdle(): void {
+    if (this.idle) clearTimeout(this.idle);
+    this.idle = null;
+  }
+}
+
+/** Output devices of this computer, as last reported by the player process. */
 export function listPlaybackDevices(): PlaybackDevice[] {
-  const audify = loadAudify();
-  if (!audify) return [];
-  try {
-    const rt = new audify.RtAudio(apiOf(audify));
-    const fallback = rt.getDefaultOutputDevice();
-    return rt.getDevices().filter((d) => d.outputChannels > 0).map((d) => ({ name: d.name, isDefault: d.id === fallback }));
-  } catch {
-    return [];
-  }
+  return cachedDevices;
 }
 
 /** The dropdown of `worlds.compose.playbackDevice`: the system default first, then each device by name. */
@@ -57,106 +223,6 @@ export function composeConfigOptions(kind: string, language: string): Array<{ va
   const zh = language.startsWith('zh');
   return [
     { value: '', label: zh ? '系统默认设备' : 'System default device' },
-    ...listPlaybackDevices().map((d) => ({ value: d.name, label: d.isDefault ? `${d.name}${zh ? ' · 默认' : ' · default'}` : d.name })),
+    ...cachedDevices.map((d) => ({ value: d.name, label: d.isDefault ? `${d.name}${zh ? ' · 默认' : ' · default'}` : d.name })),
   ];
-}
-
-interface Wav { rate: number; channels: number; samples: Int16Array }
-
-function readWav(file: string): Wav {
-  const bytes = readFileSync(file);
-  let at = 12, rate = 44100, channels = 2;
-  while (at + 8 <= bytes.length) {
-    const id = bytes.toString('ascii', at, at + 4), size = bytes.readUInt32LE(at + 4);
-    if (id === 'fmt ') { channels = bytes.readUInt16LE(at + 10); rate = bytes.readUInt32LE(at + 12); }
-    if (id === 'data') {
-      const n = Math.floor(Math.min(size, bytes.length - at - 8) / 2);
-      const samples = new Int16Array(n);
-      for (let i = 0; i < n; i++) samples[i] = bytes.readInt16LE(at + 8 + i * 2);
-      return { rate, channels, samples };
-    }
-    at += 8 + size + (size % 2);
-  }
-  throw new Error(`${file} holds no audio data`);
-}
-
-/** Interleaved stereo at `rate` → interleaved `channels` at `target`, scaled by `volume`. */
-function fit(wav: Wav, target: number, channels: number, volume: number): Int16Array {
-  const frames = wav.samples.length / wav.channels;
-  const outFrames = Math.round(frames * target / wav.rate);
-  const out = new Int16Array(outFrames * channels);
-  for (let i = 0; i < outFrames; i++) {
-    const x = i * wav.rate / target, a = Math.min(frames - 1, Math.floor(x)), b = Math.min(frames - 1, a + 1), t = x - a;
-    const at = (frame: number, ch: number) => wav.samples[frame * wav.channels + Math.min(ch, wav.channels - 1)];
-    const l = (at(a, 0) * (1 - t) + at(b, 0) * t) * volume, r = (at(a, 1) * (1 - t) + at(b, 1) * t) * volume;
-    if (channels === 1) out[i] = Math.round((l + r) / 2);
-    else { out[i * channels] = Math.round(l); out[i * channels + 1] = Math.round(r); }
-  }
-  return out;
-}
-
-export interface Playing { title: string; device: string; seconds: number; startedAtMs: number }
-
-export class Player {
-  private rt: RtAudioLike | null = null;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private current: Playing | null = null;
-
-  /** What is sounding now, or null. */
-  playing(): Playing | null {
-    return this.current;
-  }
-
-  /** Starts playback and returns once the device has accepted the stream. Throws with the reason when it does not. */
-  play(title: string, file: string, deviceName: string, volume: number): Playing {
-    this.stop();
-    const audify = loadAudify();
-    if (!audify) throw new Error('the audio layer (audify) could not be loaded on this computer');
-    const wav = readWav(file);
-    const rt = new audify.RtAudio(apiOf(audify));
-    const devices = rt.getDevices().filter((d) => d.outputChannels > 0);
-    const device = (deviceName ? devices.find((d) => d.name === deviceName) : undefined) ?? devices.find((d) => d.id === rt.getDefaultOutputDevice()) ?? devices[0];
-    if (!device) throw new Error('this computer reports no output device');
-    if (deviceName && device.name !== deviceName) throw new Error(`output device "${deviceName}" is not present; present: ${devices.map((d) => d.name).join(', ')}`);
-    const channels = Math.min(2, device.outputChannels);
-    let rate = wav.rate;
-    const open = (r: number) => rt.openStream({ deviceId: device.id, nChannels: channels, firstChannel: 0 }, null, audify.RtAudioFormat.RTAUDIO_SINT16, r, FRAME, 'cortico-compose', null, null);
-    try { open(rate); } catch { rate = 48000; open(rate); }
-    rt.start();
-    const pcm = fit(wav, rate, channels, Math.min(1, Math.max(0, volume)));
-    const total = pcm.length / channels;
-    const playing: Playing = { title, device: device.name, seconds: total / rate, startedAtMs: Date.now() };
-    let written = 0;
-    const feed = () => {
-      const due = Math.min(total, Math.ceil(((Date.now() - playing.startedAtMs) / 1000 + AHEAD_SECONDS) * rate));
-      try {
-        while (written < due) {
-          const frame = new Int16Array(FRAME * channels);
-          frame.set(pcm.subarray(written * channels, Math.min(total, written + FRAME) * channels));
-          rt.write(Buffer.from(frame.buffer));
-          written += FRAME;
-        }
-      } catch {
-        this.stop();
-        return;
-      }
-      if (written >= total && Date.now() - playing.startedAtMs > (playing.seconds + AHEAD_SECONDS) * 1000) this.stop();
-    };
-    this.rt = rt;
-    this.current = playing;
-    feed();
-    this.timer = setInterval(feed, 100);
-    return playing;
-  }
-
-  /** Stops what is playing; returns it, or null when nothing was. */
-  stop(): Playing | null {
-    const was = this.current;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    this.current = null;
-    if (this.rt) { try { if (this.rt.isStreamOpen()) this.rt.closeStream(); } catch { /* the device is already gone */ } }
-    this.rt = null;
-    return was;
-  }
 }

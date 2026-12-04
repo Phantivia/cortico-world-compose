@@ -143,7 +143,7 @@ piano:left: C3+G3 - - C3+G3 - - | C3+G3 - - - - -
 | `soundfontFile` | 空 | .sf2 或 .sf3 的路径;空时用包里 `assets/` 下的那一个 |
 | `outputDir` | 空 | 空时是部署数据目录下的 `compose/` |
 | `canPlay` | true | 关掉后 `compose_play` 与 `compose_open` 都只回执文件位置 |
-| `playbackDevice` | 空 | `compose_play` 与面板「设备播放」用的输出设备名，下拉框现列本机设备;空是系统默认设备 |
+| `playbackDevice` | 空 | `compose_play` 与面板「设备播放」用的输出设备名，下拉框列 World 启动时刷新到的本机设备;空是系统默认设备 |
 | `playbackVolume` | 1 | 设备播放的音量，0 到 1 |
 | `reportsFacts` | true | 回执带不带测量结果 |
 | `toolset` | `sheet` | 记谱方式，见上;重启生效 |
@@ -159,6 +159,8 @@ World 页有两个页签。「键盘」见上面的「键盘与乐句」。「�
 - 读不出来的草稿显示它的问题清单。
 
 设备播放用 [audify](https://github.com/almoghamdani/audify)(RtAudio)。Windows 上固定走 WASAPI:装了厂商 ASIO 驱动的机器上 RtAudio 自选后端会挑 ASIO,设备表不是系统那张。
+
+audify 只在播放子进程里加载,主进程不碰它:同一台机器上别的扩展也带 audify 时,两份原生模块不会在同一个 Node 进程里相遇。World 启动时刷新一次设备列表,设置页的下拉框读这份缓存,刚开始可能只有「系统默认设备」;播放、停止、音量与选设备的行为不变。
 
 ## 音色库
 
@@ -192,7 +194,8 @@ pnpm typecheck && pnpm test
 | `src/arrange.ts` | 生成乐队留下的角色、过门、停顿，把拍换成秒(各段各自的速度),加几毫秒的随机抖动(种子取自曲名，重渲结果不变) |
 | `src/synth.ts` | SoundFont 渲染、响度处理、WAV |
 | `src/facts.ts` | 回执里的测量 |
-| `src/player.ts` | 输出设备列表与设备播放 |
+| `src/player.ts` | 输出设备缓存、播放代理与播放子进程的生命周期 |
+| `src/player-child.ts`、`src/player-ipc.ts`、`src/player-wav.ts` | 播放子进程、进程间消息、WAV 读取与设备格式转换 |
 | `src/view.ts`、`src/webui/` | 面板的数据与浏览器端 |
 
 ## 台架(`bench/`)

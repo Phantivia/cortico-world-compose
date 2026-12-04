@@ -105,10 +105,12 @@ export class ComposeWorld implements World {
 
   async start(host: WorldHost): Promise<void> {
     this.host = host;
+    // The settings dropdown reads a synchronous cache; fill it once the player process answers.
+    void this.player.refreshDevices().catch(() => { /* audify missing: the list stays at the system default */ });
   }
 
   async stop(): Promise<void> {
-    this.player.stop();
+    await this.player.dispose();
   }
 
   /** Data for the Songs panel. */
@@ -150,7 +152,7 @@ export class ComposeWorld implements World {
       if (!existsSync(wav)) throw new Error(`"${title}" has not been rendered`);
       return { $binary: { mime: 'audio/wav', base64: readFileSync(wav).toString('base64') } };
     }
-    if (method === 'play') return { text: this.play({ title }).text };
+    if (method === 'play') return { text: (await this.play({ title })).text };
     if (method === 'stop') return { text: this.stopPlaying().text };
     if (method === 'open') return { text: this.open({ title }).text };
     if (method === 'folder') {
@@ -450,11 +452,11 @@ export class ComposeWorld implements World {
     return { file, title };
   }
 
-  private play(args: Record<string, unknown>): ToolOutcome {
+  private async play(args: Record<string, unknown>): Promise<ToolOutcome> {
     const found = this.playable(args);
     if ('text' in found) return found;
     try {
-      const playing = this.player.play(found.title, found.file, this.opts.cfg.playbackDevice, this.opts.cfg.playbackVolume);
+      const playing = await this.player.play(found.title, found.file, this.opts.cfg.playbackDevice, this.opts.cfg.playbackVolume);
       const length = `${Math.floor(playing.seconds / 60)}:${String(Math.round(playing.seconds % 60)).padStart(2, '0')}`;
       return { text: `Playing "${found.title}" on ${playing.device}, ${length} long. Whether anyone hears it cannot be seen from here.` };
     } catch (e) {
